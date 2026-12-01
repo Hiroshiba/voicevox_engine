@@ -6,7 +6,11 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from ...core.core_wrapper import CoreWrapper
+from ...core.core_wrapper import (
+    LEGACY_WAVE_SAMPLES_PER_FRAME,
+    SONG_V2_WAVE_SAMPLES_PER_FRAME,
+    CoreWrapper,
+)
 
 
 class MockCoreWrapper(CoreWrapper):
@@ -134,12 +138,12 @@ class MockCoreWrapper(CoreWrapper):
         """フレーム長・音素種類数・フレーム音高・フレーム音素onehot・スタイルIDからダミー音声波形を生成する"""
         # TODO: トークスタイル以外はエラーにする
 
-        # 入力値を反映し、長さが 256 倍であるダミー配列を出力する
+        # 入力値と1フレームあたりのサンプル数を反映したダミー配列を出力する
         result: list[NDArray[np.float32]] = []
         for i in range(length):
             result += [
                 f0[i, 0] * (np.where(phoneme[i] == 1)[0] / phoneme_size) + style_id
-            ] * 256
+            ] * LEGACY_WAVE_SAMPLES_PER_FRAME
         return np.array(result, dtype=np.float32)
 
     def generate_full_intermediate(
@@ -203,6 +207,11 @@ class MockCoreWrapper(CoreWrapper):
             )
         return np.array(result, dtype=np.int64)
 
+    @property
+    def supports_legacy_sing_prediction(self) -> bool:
+        """従来の歌唱用音高と音量の推論が使えるかを返す。"""
+        return True
+
     def predict_sing_f0_forward(
         self,
         length: int,
@@ -224,6 +233,18 @@ class MockCoreWrapper(CoreWrapper):
                 ).item()
             )
         return np.array(result, dtype=np.float32)
+
+    def predict_sing_f0_forward_v2(
+        self,
+        length: int,
+        phoneme: NDArray[np.int64],
+        note: NDArray[np.int64],
+        initial_noise: NDArray[np.float32],
+        style_id: NDArray[np.int64],
+    ) -> NDArray[np.float32]:
+        """初期ノイズを反映したダミーの対数音高差を生成する。"""
+        # TODO: 値これが妥当か考える
+        return initial_noise.reshape(-1)
 
     def predict_sing_volume_forward(
         self,
@@ -251,6 +272,20 @@ class MockCoreWrapper(CoreWrapper):
             )
         return np.array(result, dtype=np.float32)
 
+    def predict_sing_volume_forward_v2(
+        self,
+        length: int,
+        phoneme: NDArray[np.int64],
+        note: NDArray[np.int64],
+        f0: NDArray[np.float32],
+        initial_noise: NDArray[np.float32],
+        style_id: NDArray[np.int64],
+    ) -> NDArray[np.float32]:
+        """音高と初期ノイズを反映したダミーの音量系列を生成する。"""
+        # TODO: 値これが妥当か考える
+        volume: NDArray[np.float32] = f0[0] * np.abs(initial_noise[0]) / 440.0
+        return volume
+
     def sf_decode_forward(
         self,
         length: int,
@@ -258,14 +293,18 @@ class MockCoreWrapper(CoreWrapper):
         f0: NDArray[np.float32],
         volume: NDArray[np.float32],
         style_id: NDArray[np.int64],
+        use_v2: bool,
     ) -> NDArray[np.float32]:
         """入力からダミー音声波形を生成する"""
-        # 入力値を反映し、長さが 256 倍であるダミー配列を出力する
+        # 入力値と1フレームあたりのサンプル数を反映したダミー配列を出力する
+        wave_samples_per_frame = (
+            SONG_V2_WAVE_SAMPLES_PER_FRAME if use_v2 else LEGACY_WAVE_SAMPLES_PER_FRAME
+        )
         result: list[NDArray[np.float32]] = []
         for i in range(length):
             result += [
                 (f0[0, i] / 440) * volume[0, i] * (phoneme[0, i] / 40) + style_id
-            ] * 256
+            ] * wave_samples_per_frame
         return np.array(result, dtype=np.float32)
 
     def supported_devices(self) -> str:

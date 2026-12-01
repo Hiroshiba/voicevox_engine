@@ -408,6 +408,10 @@ curl -s \
 
 `/sing_frame_audio_query`と`/frame_synthesis`に異なるスタイルを指定することも可能です。
 
+歌唱モデルの試用には、モデルに必要なエンジン設定を行い、クエリ作成にスタイル `6001` を指定します。
+歌声を出力するには、クエリの `outputSamplingRate` をモデルの出力に合わせて設定し、`/frame_synthesis` にもスタイル `6001` を指定します。
+ハミングには、生成されたクエリをそのまま使い、`/frame_synthesis` にハミング用のスタイルを指定します。
+
 ### CORS 設定
 
 VOICEVOX ではセキュリティ保護のため`localhost`・`127.0.0.1`・`app://`・ブラウザ拡張 URI・Origin なし以外の Origin からリクエストを受け入れないようになっています。

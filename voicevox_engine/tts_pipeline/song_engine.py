@@ -1,5 +1,8 @@
 """歌声音声合成エンジン"""
 
+import logging
+from collections import Counter
+from random import sample
 from typing import Any, Final, Literal
 
 import numpy as np
@@ -17,6 +20,7 @@ from .model import (
     Note,
     NoteId,
     Score,
+    Seeding,
 )
 from .mora_mapping import mora_kana_to_mora_phonemes
 from .phoneme import Phoneme
@@ -50,6 +54,10 @@ def _frame_query_to_sf_decoder_feature(
     frame_phonemes = np.repeat(phonemes_array, phoneme_lengths_array)
     f0s = np.array(query.f0, dtype=np.float32)
     volumes = np.array(query.volume, dtype=np.float32)
+    if f0s.size < frame_phonemes.size or volumes.size < frame_phonemes.size:
+        msg = "音素のフレーム数に対して音高または音量の値が不足しています。"
+        # TODO: これいる変更なのか考える
+        raise SongInvalidInputError(msg)
 
     return frame_phonemes, f0s, volumes
 
@@ -84,7 +92,7 @@ def _notes_to_keys_and_phonemes(
         音素列
     phoneme_keys : NDArray[np.int64]
         音素ごとのキー列
-    phoneme_note_ids : list[NoteId]
+    phoneme_note_ids : list[NoteId | None]
         音素ごとのノートID列
     """
     note_lengths: list[int] = []
@@ -203,6 +211,46 @@ def _calc_phoneme_lengths(
     return phoneme_durations_array
 
 
+def _warn_duplicate_seeds(phonemes: list[FramePhoneme]) -> None:
+    """同じ楽譜内の音素に指定されたシード値の重複を警告する。"""
+    # TODO: set使ったらもうちょっと賢く書けるかも
+    counts = Counter(p.seeding.seed for p in phonemes if p.seeding is not None)
+    duplicate_seeds = sorted(seed for seed, count in counts.items() if count > 1)
+    # TODO: 同じ楽譜内のシード値の重複をエラーにするか検討する。
+    if len(duplicate_seeds) != 0:
+        logging.getLogger(__name__).warning(
+            "同じ楽譜内で指定されたシード値が重複しています。シード値は %s です。",
+            duplicate_seeds,
+        )
+
+
+def _generate_initial_noise(phonemes: list[FramePhoneme]) -> NDArray[np.float32]:
+    """音素ごとのシード設定からフレームごとの初期ノイズを生成する。"""
+    noise = np.empty(
+        sum(phoneme.frame_length for phoneme in phonemes), dtype=np.float32
+    )
+    start = 0
+    for phoneme in phonemes:
+        seeding = phoneme.seeding
+        if seeding is None:
+            generator = np.random.default_rng()
+        else:
+            bit_generator = np.random.PCG64(seeding.seed % (2**32))
+            # NOTE: 正規乱数の生成時に基礎乱数の消費数が変わるため、音素の分割前後でノイズ列が一致するとは限らない。
+            # TODO: ↑のコメントはエンジン皮が気にすること？
+            bit_generator.advance(seeding.offset // 2)
+            generator = np.random.Generator(bit_generator)
+            if (
+                seeding.offset % 2 != 0
+            ):  # TODO: この辺の偶数奇数気にするコードの理由を追う
+                generator.standard_normal(dtype=np.float32)
+
+        end = start + phoneme.frame_length
+        generator.standard_normal(dtype=np.float32, out=noise[start:end])
+        start = end
+    return noise
+
+
 class SongEngine:
     """音声合成器（core）の管理/実行/プロキシと音声合成フロー"""
 
@@ -249,30 +297,43 @@ class SongEngine:
         frame_phonemes = np.repeat(phonemes_array, phoneme_lengths)
         frame_keys = np.repeat(phoneme_keys_array, phoneme_lengths)
 
+        uses_v2 = self._core.uses_sing_v2(style_id)
+        # TODO: V2 以外の初回歌唱クエリにもシードを割り当てるか検討する。
+        seedings: list[Seeding | None] = (
+            [
+                Seeding(seed=seed)
+                for seed in sample(range(-(2**31), 2**31), len(phonemes_array))
+            ]
+            if uses_v2
+            else [None] * len(phonemes_array)
+        )
+        phoneme_data_list = [
+            FramePhoneme(
+                phoneme=Phoneme._PHONEME_LIST[phoneme_id],
+                frame_length=phoneme_duration,
+                note_id=note_id,
+                seeding=seeding,
+            )
+            for phoneme_id, phoneme_duration, note_id, seeding in zip(
+                phonemes_array,
+                phoneme_lengths,
+                phoneme_note_ids,
+                seedings,
+                strict=True,
+            )
+        ]
+        initial_noise = _generate_initial_noise(phoneme_data_list) if uses_v2 else None
+
         # コアを用いて音高を生成する
         f0s = self._core.safe_predict_sing_f0_forward(
-            frame_phonemes, frame_keys, style_id
+            frame_phonemes, frame_keys, initial_noise, style_id
         )
 
         # コアを用いて音量を生成する
         # FIXME: 変数名のsいらない？
         volumes = self._core.safe_predict_sing_volume_forward(
-            frame_phonemes, frame_keys, f0s, style_id
+            frame_phonemes, frame_keys, f0s, initial_noise, style_id
         )
-
-        phoneme_data_list = [
-            FramePhoneme(
-                phoneme=Phoneme._PHONEME_LIST[phoneme_id],
-                frame_length=phoneme_duration,
-                note_id=phoneme_note_id,
-                # TODO: コアがシード値に対応したら、ここで実際のシード値を生成する
-                # ref: https://github.com/VOICEVOX/voicevox_engine/issues/1867
-                seeding=None,
-            )
-            for phoneme_id, phoneme_duration, phoneme_note_id in zip(
-                phonemes_array, phoneme_lengths, phoneme_note_ids, strict=True
-            )
-        ]
 
         # mypyの型チェックを通すために明示的に型を付ける
         f0_list: list[float] = f0s.tolist()
@@ -319,10 +380,16 @@ class SongEngine:
         # 時間スケールを変更する（音素 → フレーム）
         frame_phonemes = np.repeat(phonemes_array, phoneme_lengths)
         frame_keys = np.repeat(phoneme_keys_array, phoneme_lengths)
+        _warn_duplicate_seeds(phonemes)
+        initial_noise = (
+            _generate_initial_noise(phonemes)
+            if self._core.uses_sing_v2(style_id)
+            else None
+        )
 
         # コアを用いて音高を生成する
         f0s = self._core.safe_predict_sing_f0_forward(
-            frame_phonemes, frame_keys, style_id
+            frame_phonemes, frame_keys, initial_noise, style_id
         )
 
         # mypyの型チェックを通すために明示的に型を付ける
@@ -371,10 +438,20 @@ class SongEngine:
         # 時間スケールを変更する（音素 → フレーム）
         frame_phonemes = np.repeat(phonemes_array, phoneme_lengths)
         frame_keys = np.repeat(phoneme_keys_array, phoneme_lengths)
+        if f0_array.size < frame_phonemes.size:
+            msg = "音素のフレーム数に対して音高の値が不足しています。"
+            # TODO: これいるか考える
+            raise SongInvalidInputError(msg)
+        _warn_duplicate_seeds(phonemes)
+        initial_noise = (
+            _generate_initial_noise(phonemes)
+            if self._core.uses_sing_v2(style_id)
+            else None
+        )
 
         # コアを用いて音量を生成する
         volumes = self._core.safe_predict_sing_volume_forward(
-            frame_phonemes, frame_keys, f0_array, style_id
+            frame_phonemes, frame_keys, f0_array, initial_noise, style_id
         )
 
         # mypyの型チェックを通すために明示的に型を付ける

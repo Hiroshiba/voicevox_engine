@@ -150,6 +150,17 @@ class CoreAdapter:
             msg = "指定されたスタイルはこの機能をサポートしていません。"
             raise CoreStyleIdError(msg)
 
+    def _assert_style_supports_singing_teacher(self, style_id: StyleId) -> None:
+        """指定スタイルで歌唱用クエリを推論できるか検証する。"""
+        # TODO: あとあとこれ必要なのかどうか考える
+        self._assert_style_supports_feature(style_id, "singing_teacher")
+        if (
+            not self.uses_sing_v2(style_id)
+            and not self.core.supports_legacy_sing_prediction
+        ):
+            msg = f"このバージョンのコアではスタイル ID {style_id} の歌唱用クエリを推論できません。"
+            raise CoreStyleIdError(msg)
+
     def initialize_style_id_synthesis(
         self, style_id: StyleId, skip_reinit: bool
     ) -> None:
@@ -306,6 +317,11 @@ class CoreAdapter:
         sr_wave = self.default_sampling_rate
         return wave, sr_wave
 
+    def uses_sing_v2(self, style_id: StyleId) -> bool:
+        """指定したスタイルが歌唱用の V2 推論を使うかを返す。"""
+        # TODO: 試用モデルのスタイル ID による判定を正式なモデル情報に置き換える。
+        return style_id == 6001
+
     def safe_predict_sing_consonant_length_forward(
         self,
         consonant: NDArray[np.int64],
@@ -315,7 +331,7 @@ class CoreAdapter:
     ) -> NDArray[np.int64]:
         """子音列・母音列・ノート長・スタイル ID から音素ごとの長さを求める。"""
         # 「指定スタイルを初期化」「mutexによる安全性」「コア仕様に従う無音付加」「系列長・データ型に関するアダプター」を提供する
-        self._assert_style_supports_feature(style_id, "singing_teacher")
+        self._assert_style_supports_singing_teacher(style_id)
         self.initialize_style_id_synthesis(style_id, skip_reinit=True)
 
         with self.mutex:
@@ -333,21 +349,46 @@ class CoreAdapter:
         self,
         phoneme: NDArray[np.int64],
         note: NDArray[np.int64],
+        initial_noise: NDArray[np.float32] | None,
         style_id: StyleId,
     ) -> NDArray[np.float32]:
         """フレームごとの音素・ノートとスタイル ID からフレームごとの音高を求める。"""
         # 「指定スタイルを初期化」「mutexによる安全性」「コア仕様に従う無音付加」「系列長・データ型に関するアダプター」を提供する
-        self._assert_style_supports_feature(style_id, "singing_teacher")
+        self._assert_style_supports_singing_teacher(style_id)
         self.initialize_style_id_synthesis(style_id, skip_reinit=True)
 
+        length = phoneme.shape[0]
+        core_style_id = np.array(style_id, dtype=np.int64).reshape(-1)
         with self.mutex:
-            f0 = self.core.predict_sing_f0_forward(
-                length=phoneme.shape[0],
+            # TODO: 音高・音量の推論で、初期ノイズの有無を V2 の切り替え条件にするか検討する。
+            if initial_noise is None:
+                return self.core.predict_sing_f0_forward(
+                    length=length,
+                    phoneme=phoneme[np.newaxis],
+                    note=note[np.newaxis],
+                    style_id=core_style_id,
+                )
+
+            voiced_frames = np.flatnonzero(note != -1)
+            # NOTE: 休符だけの入力では V2 の音高推論が NaN を返す。
+            if voiced_frames.size == 0:
+                return np.zeros(length, dtype=np.float32)
+
+            log_f0_difference = self.core.predict_sing_f0_forward_v2(
+                length=length,
                 phoneme=phoneme[np.newaxis],
                 note=note[np.newaxis],
-                style_id=np.array(style_id, dtype=np.int64).reshape(-1),
+                initial_noise=initial_noise[np.newaxis],
+                style_id=core_style_id,
             )
 
+        voiced_f0 = 440.0 * 2.0 ** (
+            (note[voiced_frames] - 69.0) / 12.0
+        )  # TODO: この計算をするのはここが正しいのか考える
+        base_f0 = np.interp(np.arange(length), voiced_frames, voiced_f0).astype(
+            np.float32
+        )
+        f0: NDArray[np.float32] = base_f0 * np.exp(log_f0_difference)
         return f0
 
     def safe_predict_sing_volume_forward(
@@ -355,23 +396,34 @@ class CoreAdapter:
         phoneme: NDArray[np.int64],
         note: NDArray[np.int64],
         f0: NDArray[np.float32],
+        initial_noise: NDArray[np.float32] | None,
         style_id: StyleId,
     ) -> NDArray[np.float32]:
         """フレームごとの音素・ノート・音高とスタイル ID からフレームごとの音量を求める。"""
         # 「指定スタイルを初期化」「mutexによる安全性」「コア仕様に従う無音付加」「系列長・データ型に関するアダプター」を提供する
-        self._assert_style_supports_feature(style_id, "singing_teacher")
+        self._assert_style_supports_singing_teacher(style_id)
         self.initialize_style_id_synthesis(style_id, skip_reinit=True)
 
+        length = phoneme.shape[0]
+        core_style_id = np.array(style_id, dtype=np.int64).reshape(-1)
         with self.mutex:
-            volume = self.core.predict_sing_volume_forward(
-                length=phoneme.shape[0],
+            if initial_noise is None:
+                return self.core.predict_sing_volume_forward(
+                    length=length,
+                    phoneme=phoneme[np.newaxis],
+                    note=note[np.newaxis],
+                    f0=f0[np.newaxis],
+                    style_id=core_style_id,
+                )
+
+            return self.core.predict_sing_volume_forward_v2(  # TODO: V2用の関数を作らずに既存関数流用する形が良いのか考える
+                length=length,
                 phoneme=phoneme[np.newaxis],
                 note=note[np.newaxis],
                 f0=f0[np.newaxis],
-                style_id=np.array(style_id, dtype=np.int64).reshape(-1),
+                initial_noise=initial_noise[np.newaxis],
+                style_id=core_style_id,
             )
-
-        return volume
 
     def safe_sf_decode_forward(
         self,
@@ -384,6 +436,7 @@ class CoreAdapter:
         # 「指定スタイルを初期化」「mutexによる安全性」「系列長・データ型に関するアダプター」を提供する
         self._assert_style_supports_feature(style_id, "frame_decode")
         self.initialize_style_id_synthesis(style_id, skip_reinit=True)
+        uses_v2 = self.uses_sing_v2(style_id)
         with self.mutex:
             wave = self.core.sf_decode_forward(
                 length=phoneme.shape[0],
@@ -391,6 +444,9 @@ class CoreAdapter:
                 f0=f0[np.newaxis],
                 volume=volume[np.newaxis],
                 style_id=np.array(style_id, dtype=np.int64).reshape(-1),
+                use_v2=uses_v2,
             )
-        sr_wave = self.default_sampling_rate
-        return wave, sr_wave
+        sampling_rate = (
+            48000 if uses_v2 else self.default_sampling_rate
+        )  # TODO: これここで正しいのか考える
+        return wave, sampling_rate

@@ -89,13 +89,13 @@ class Seeding(BaseModel):
     seed: int = Field(
         ge=-(2**31),
         le=2**31 - 1,
-        description="乱数シード値。",
+        description="乱数シード値。音高・音量の推論時に同じ楽譜内で重複がある場合、オフセットに関係なく警告を出す。",  # TODO: 説明これで良いか考える
     )
     offset: int = Field(
-        default=0,
+        default=0,  # TODO: offset を最終的に必須にするか検討する。
         ge=-(2**31),
         le=2**31 - 1,
-        description="乱数列のオフセット。シード値から生成される乱数列を先頭から何フレーム分ずらして使うかを表す。",
+        description="乱数列のオフセット。シード値から生成される乱数列を先頭から何フレーム分ずらして使うかを表す。",  # TODO: 説明これで良いか考える
     )
 
 
@@ -107,7 +107,7 @@ class FramePhoneme(BaseModel):
     note_id: NoteId | None = Field(default=None, description="音符のID")
     seeding: Seeding | None = Field(
         default=None,
-        description="乱数のシード設定。null の場合は毎回結果が変わる。",
+        description="音高・音量の推論に使う乱数のシード設定。null の場合は推論のたびに乱数を生成する。",  # TODO: 説明これで良いか考える
     )
 
 

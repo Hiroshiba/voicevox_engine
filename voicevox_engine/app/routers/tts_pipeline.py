@@ -463,7 +463,11 @@ def generate_tts_pipeline_router(
         style_id: Annotated[StyleId, Query(alias="speaker")],
         core_version: str | SkipJsonSchema[None] = None,
     ) -> FrameAudioQuery:
-        """歌唱音声合成用のクエリの初期値を得ます。ここで得られたクエリはそのまま歌唱音声合成に利用できます。各値の意味は`Schemas`を参照してください。"""
+        """
+        歌唱音声合成用のクエリの初期値を得ます。ここで得られたクエリはそのまま歌唱音声合成に利用できます。各値の意味は`Schemas`を参照してください。
+
+        V2 の歌唱スタイルでは、リクエストごとに楽譜内で重複しない乱数シード値を各音素に割り当てます。オフセットは 0 です。
+        """
         version = core_version or LATEST_VERSION
         engine = song_engines.get_song_engine(version)
         try:
