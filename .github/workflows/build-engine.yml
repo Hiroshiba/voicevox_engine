@@ -80,8 +80,8 @@ jobs:
       - name: <Test> Check binaries
         run: |
           cd dist/run
-          lipo -verify_arch ${{ matrix.architecture }} run
-          lipo -verify_arch ${{ matrix.architecture }} libvoicevox_onnxruntime.dylib
+          lipo run -verify_arch ${{ matrix.architecture }}
+          lipo libvoicevox_onnxruntime.dylib -verify_arch ${{ matrix.architecture }}
           ./run --help
 
       - name: <Build> Create archive
