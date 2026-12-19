@@ -320,7 +320,11 @@ class CoreAdapter:
     def uses_sing_v2(self, style_id: StyleId) -> bool:
         """指定したスタイルが歌唱用の V2 推論を使うかを返す。"""
         # TODO: 試用モデルのスタイル ID による判定を正式なモデル情報に置き換える。
-        return style_id == 6001
+        return style_id == 6001 and self.core.supports_sing_v2
+
+    def sing_sampling_rate(self, style_id: StyleId) -> int:
+        """指定したスタイルの歌唱波形のサンプリングレートを返す。"""
+        return 48000 if self.uses_sing_v2(style_id) else self.default_sampling_rate
 
     def safe_predict_sing_consonant_length_forward(
         self,
@@ -396,10 +400,11 @@ class CoreAdapter:
         phoneme: NDArray[np.int64],
         note: NDArray[np.int64],
         f0: NDArray[np.float32],
+        tension: NDArray[np.float32],
         initial_noise: NDArray[np.float32] | None,
         style_id: StyleId,
     ) -> NDArray[np.float32]:
-        """フレームごとの音素・ノート・音高とスタイル ID からフレームごとの音量を求める。"""
+        """フレームごとの音素・ノート・音高・テンションとスタイル ID から音量を求める。"""
         # 「指定スタイルを初期化」「mutexによる安全性」「コア仕様に従う無音付加」「系列長・データ型に関するアダプター」を提供する
         self._assert_style_supports_singing_teacher(style_id)
         self.initialize_style_id_synthesis(style_id, skip_reinit=True)
@@ -421,6 +426,7 @@ class CoreAdapter:
                 phoneme=phoneme[np.newaxis],
                 note=note[np.newaxis],
                 f0=f0[np.newaxis],
+                tension=tension[np.newaxis],
                 initial_noise=initial_noise[np.newaxis],
                 style_id=core_style_id,
             )
@@ -430,23 +436,31 @@ class CoreAdapter:
         phoneme: NDArray[np.int64],
         f0: NDArray[np.float32],
         volume: NDArray[np.float32],
+        tension: NDArray[np.float32],
         style_id: StyleId,
     ) -> tuple[NDArray[np.float32], int]:
-        """フレームごとの音素・音高・音量とスタイル ID から音声波形を求める。"""
+        """フレームごとの音素・音高・音量・テンションとスタイル ID から音声波形を求める。"""
         # 「指定スタイルを初期化」「mutexによる安全性」「系列長・データ型に関するアダプター」を提供する
         self._assert_style_supports_feature(style_id, "frame_decode")
         self.initialize_style_id_synthesis(style_id, skip_reinit=True)
-        uses_v2 = self.uses_sing_v2(style_id)
+        length = phoneme.shape[0]
+        core_style_id = np.array(style_id, dtype=np.int64).reshape(-1)
         with self.mutex:
-            wave = self.core.sf_decode_forward(
-                length=phoneme.shape[0],
-                phoneme=phoneme[np.newaxis],
-                f0=f0[np.newaxis],
-                volume=volume[np.newaxis],
-                style_id=np.array(style_id, dtype=np.int64).reshape(-1),
-                use_v2=uses_v2,
-            )
-        sampling_rate = (
-            48000 if uses_v2 else self.default_sampling_rate
-        )  # TODO: これここで正しいのか考える
-        return wave, sampling_rate
+            if self.uses_sing_v2(style_id):
+                wave = self.core.sf_decode_forward_v2(
+                    length=length,
+                    phoneme=phoneme[np.newaxis],
+                    f0=f0[np.newaxis],
+                    volume=volume[np.newaxis],
+                    tension=tension[np.newaxis],
+                    style_id=core_style_id,
+                )
+            else:
+                wave = self.core.sf_decode_forward(
+                    length=length,
+                    phoneme=phoneme[np.newaxis],
+                    f0=f0[np.newaxis],
+                    volume=volume[np.newaxis],
+                    style_id=core_style_id,
+                )
+        return wave, self.sing_sampling_rate(style_id)

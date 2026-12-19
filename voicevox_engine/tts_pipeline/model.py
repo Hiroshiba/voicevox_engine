@@ -95,7 +95,7 @@ class Seeding(BaseModel):
         default=0,  # TODO: offset を最終的に必須にするか検討する。
         ge=-(2**31),
         le=2**31 - 1,
-        description="乱数列のオフセット。シード値から生成される乱数列を先頭から何フレーム分ずらして使うかを表す。",  # TODO: 説明これで良いか考える
+        description="初期ノイズを生成する乱数列のオフセット。",  # TODO: 説明これで良いか考える
     )
 
 
@@ -117,9 +117,23 @@ class FrameAudioQuery(BaseModel):
     f0: list[float] = Field(description="フレームごとの基本周波数")
     volume: list[float] = Field(description="フレームごとの音量")
     phonemes: list[FramePhoneme] = Field(description="音素のリスト")
+    tension: list[float] = Field(
+        default_factory=lambda data: (
+            [0.0] * sum(phoneme.frame_length for phoneme in data["phonemes"])
+        ),
+        description="フレームごとのテンション。省略時は全フレームを 0.0 とする。",
+    )
     volumeScale: float = Field(description="全体の音量")
     outputSamplingRate: int = Field(description="音声データの出力サンプリングレート")
     outputStereo: bool = Field(description="音声データをステレオ出力するか否か")
+
+    @model_validator(mode="after")
+    def validate_tension(self) -> Self:
+        """テンションの数が音素の合計フレーム数と一致することを検証する。"""
+        if len(self.tension) != sum(phoneme.frame_length for phoneme in self.phonemes):
+            msg = "テンションの数は音素の合計フレーム数と一致する必要があります。"
+            raise ValueError(msg)
+        return self
 
 
 class ParseKanaErrorCode(Enum):

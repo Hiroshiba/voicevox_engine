@@ -10,6 +10,7 @@ from ctypes import (
     c_char_p,
     c_float,
     c_int,
+    c_int32,
     c_int64,
     c_long,
 )
@@ -447,6 +448,7 @@ def _load_core_version_earlier_than_0_12(core_dir: Path, use_gpu: bool) -> CDLL:
 _C_TYPE = (
     type[c_bool]
     | type[c_int]
+    | type[c_int32]
     | type[c_int64]
     | type[c_long]
     | type[c_float]
@@ -525,6 +527,10 @@ _CORE_API_TYPES = {
         ),
         restype=c_bool,
     ),
+    "generate_initial_noise": _CoreApiType(
+        argtypes=(c_int64, c_int32, c_int32, POINTER(c_float)),
+        restype=None,
+    ),
     "predict_sing_consonant_length_forward": _CoreApiType(
         argtypes=(
             c_int64,
@@ -538,10 +544,10 @@ _CORE_API_TYPES = {
     ),
     "predict_sing_f0_forward": _CoreApiType(
         argtypes=(
-            c_int,
-            POINTER(c_long),
-            POINTER(c_long),
-            POINTER(c_long),
+            c_int64,
+            POINTER(c_int64),
+            POINTER(c_int64),
+            POINTER(c_int64),
             POINTER(c_float),
         ),
         restype=c_bool,
@@ -559,11 +565,11 @@ _CORE_API_TYPES = {
     ),
     "predict_sing_volume_forward": _CoreApiType(
         argtypes=(
-            c_int,
-            POINTER(c_long),
-            POINTER(c_long),
+            c_int64,
+            POINTER(c_int64),
+            POINTER(c_int64),
             POINTER(c_float),
-            POINTER(c_long),
+            POINTER(c_int64),
             POINTER(c_float),
         ),
         restype=c_bool,
@@ -573,6 +579,7 @@ _CORE_API_TYPES = {
             c_int64,
             POINTER(c_int64),
             POINTER(c_int64),
+            POINTER(c_float),
             POINTER(c_float),
             POINTER(c_float),
             POINTER(c_int64),
@@ -595,6 +602,7 @@ _CORE_API_TYPES = {
         argtypes=(
             c_int64,
             POINTER(c_int64),
+            POINTER(c_float),
             POINTER(c_float),
             POINTER(c_float),
             POINTER(c_int64),
@@ -935,6 +943,21 @@ class CoreWrapper:
         )
         return output
 
+    def generate_initial_noise(
+        self, length: int, seed: int, offset: int
+    ) -> NDArray[np.float32]:
+        """シード値とオフセットから初期ノイズを生成する。"""
+        if self.api_exists["generate_initial_noise"]:
+            output = np.zeros((length,), dtype=np.float32)
+            self.core.generate_initial_noise(
+                c_int64(length),
+                c_int32(seed),
+                c_int32(offset),
+                output.ctypes.data_as(POINTER(c_float)),
+            )
+            return output
+        raise OldCoreError
+
     def predict_sing_consonant_length_forward(
         self,
         length: int,
@@ -982,12 +1005,20 @@ class CoreWrapper:
     @property
     def supports_legacy_sing_prediction(self) -> bool:
         """従来の歌唱用音高と音量の推論が使えるかを返す。"""
-        # NOTE: sf_decode_forward_v2 が追加された試用コアでは、従来の音高・音量の関数を呼ぶとプロセスが終了する。
-        # TODO: コアが V1 モデルの音高・音量推論に対応したら、この判定を見直す。
         return (
-            not self.api_exists["sf_decode_forward_v2"]
-            and self.api_exists["predict_sing_f0_forward"]
+            self.api_exists["predict_sing_f0_forward"]
             and self.api_exists["predict_sing_volume_forward"]
+        )
+
+    @property
+    def supports_sing_v2(self) -> bool:
+        """初期ノイズとテンションに対応した歌唱用 V2 推論が使えるかを返す。"""
+        # NOTE: 初期ノイズ生成が追加される前の試用コアにも同名の V2 関数があるが、音量とデコードの引数が異なる。
+        return (
+            self.api_exists["generate_initial_noise"]
+            and self.api_exists["predict_sing_f0_forward_v2"]
+            and self.api_exists["predict_sing_volume_forward_v2"]
+            and self.api_exists["sf_decode_forward_v2"]
         )
 
     def predict_sing_f0_forward(
@@ -1020,10 +1051,10 @@ class CoreWrapper:
             output = np.zeros((length,), dtype=np.float32)
             self.assert_core_success(
                 self.core.predict_sing_f0_forward(
-                    c_int(length),
-                    phoneme.ctypes.data_as(POINTER(c_long)),
-                    note.ctypes.data_as(POINTER(c_long)),
-                    style_id.ctypes.data_as(POINTER(c_long)),
+                    c_int64(length),
+                    phoneme.ctypes.data_as(POINTER(c_int64)),
+                    note.ctypes.data_as(POINTER(c_int64)),
+                    style_id.ctypes.data_as(POINTER(c_int64)),
                     output.ctypes.data_as(POINTER(c_float)),
                 )
             )
@@ -1040,7 +1071,7 @@ class CoreWrapper:
         style_id: NDArray[np.int64],
     ) -> NDArray[np.float32]:
         """音素列・ノート列・初期ノイズから楽譜の音高に対する対数差分を求める。"""
-        if self.api_exists["predict_sing_f0_forward_v2"]:
+        if self.supports_sing_v2:
             output = np.zeros((length,), dtype=np.float32)
             self.assert_core_success(
                 self.core.predict_sing_f0_forward_v2(
@@ -1088,11 +1119,11 @@ class CoreWrapper:
             output = np.zeros((length,), dtype=np.float32)
             self.assert_core_success(
                 self.core.predict_sing_volume_forward(
-                    c_int(length),
-                    phoneme.ctypes.data_as(POINTER(c_long)),
-                    note.ctypes.data_as(POINTER(c_long)),
+                    c_int64(length),
+                    phoneme.ctypes.data_as(POINTER(c_int64)),
+                    note.ctypes.data_as(POINTER(c_int64)),
                     f0.ctypes.data_as(POINTER(c_float)),
-                    style_id.ctypes.data_as(POINTER(c_long)),
+                    style_id.ctypes.data_as(POINTER(c_int64)),
                     output.ctypes.data_as(POINTER(c_float)),
                 )
             )
@@ -1106,11 +1137,12 @@ class CoreWrapper:
         phoneme: NDArray[np.int64],
         note: NDArray[np.int64],
         f0: NDArray[np.float32],
+        tension: NDArray[np.float32],
         initial_noise: NDArray[np.float32],
         style_id: NDArray[np.int64],
     ) -> NDArray[np.float32]:
-        """音素列・ノート列・音高・初期ノイズから音量を求める。"""
-        if self.api_exists["predict_sing_volume_forward_v2"]:
+        """音素列・ノート列・音高・テンション・初期ノイズから音量を求める。"""
+        if self.supports_sing_v2:
             output = np.zeros((length,), dtype=np.float32)
             self.assert_core_success(
                 self.core.predict_sing_volume_forward_v2(
@@ -1118,6 +1150,7 @@ class CoreWrapper:
                     phoneme.ctypes.data_as(POINTER(c_int64)),
                     note.ctypes.data_as(POINTER(c_int64)),
                     f0.ctypes.data_as(POINTER(c_float)),
+                    tension.ctypes.data_as(POINTER(c_float)),
                     initial_noise.ctypes.data_as(POINTER(c_float)),
                     style_id.ctypes.data_as(POINTER(c_int64)),
                     output.ctypes.data_as(POINTER(c_float)),
@@ -1133,7 +1166,6 @@ class CoreWrapper:
         f0: NDArray[np.float32],
         volume: NDArray[np.float32],
         style_id: NDArray[np.int64],
-        use_v2: bool,
     ) -> NDArray[np.float32]:
         """
         フレームごとの音素と音高から波形を求める。
@@ -1150,28 +1182,46 @@ class CoreWrapper:
             フレームごとの音量
         style_id : NDArray[np.int64]
             スタイル番号
-        use_v2 : bool
-            V2 の波形生成を使うかどうか
 
         Returns
         -------
         output : NDArray[np.float32]
             音声波形
         """
-        api_name, wave_samples_per_frame = (
-            ("sf_decode_forward_v2", SONG_V2_WAVE_SAMPLES_PER_FRAME)
-            if use_v2
-            else ("sf_decode_forward", LEGACY_WAVE_SAMPLES_PER_FRAME)
-        )
-        if self.api_exists[api_name]:
-            output = np.zeros((length * wave_samples_per_frame,), dtype=np.float32)
-            decode = getattr(self.core, api_name)
+        if self.api_exists["sf_decode_forward"]:
+            output = np.zeros(length * LEGACY_WAVE_SAMPLES_PER_FRAME, dtype=np.float32)
             self.assert_core_success(
-                decode(
+                self.core.sf_decode_forward(
                     c_int64(length),
                     phoneme.ctypes.data_as(POINTER(c_int64)),
                     f0.ctypes.data_as(POINTER(c_float)),
                     volume.ctypes.data_as(POINTER(c_float)),
+                    style_id.ctypes.data_as(POINTER(c_int64)),
+                    output.ctypes.data_as(POINTER(c_float)),
+                )
+            )
+            return output
+        raise OldCoreError
+
+    def sf_decode_forward_v2(
+        self,
+        length: int,
+        phoneme: NDArray[np.int64],
+        f0: NDArray[np.float32],
+        volume: NDArray[np.float32],
+        tension: NDArray[np.float32],
+        style_id: NDArray[np.int64],
+    ) -> NDArray[np.float32]:
+        """フレームごとの音素・音高・音量・テンションから波形を求める。"""
+        if self.supports_sing_v2:
+            output = np.zeros(length * SONG_V2_WAVE_SAMPLES_PER_FRAME, dtype=np.float32)
+            self.assert_core_success(
+                self.core.sf_decode_forward_v2(
+                    c_int64(length),
+                    phoneme.ctypes.data_as(POINTER(c_int64)),
+                    f0.ctypes.data_as(POINTER(c_float)),
+                    volume.ctypes.data_as(POINTER(c_float)),
+                    tension.ctypes.data_as(POINTER(c_float)),
                     style_id.ctypes.data_as(POINTER(c_int64)),
                     output.ctypes.data_as(POINTER(c_float)),
                 )

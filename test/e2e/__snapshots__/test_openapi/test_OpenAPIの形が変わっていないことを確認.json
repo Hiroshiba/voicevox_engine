@@ -410,6 +410,14 @@
             "title": "Phonemes",
             "type": "array"
           },
+          "tension": {
+            "description": "フレームごとのテンション。省略時は全フレームを 0.0 とする。",
+            "items": {
+              "type": "number"
+            },
+            "title": "Tension",
+            "type": "array"
+          },
           "volume": {
             "description": "フレームごとの音量",
             "items": {
@@ -831,7 +839,7 @@
         "properties": {
           "offset": {
             "default": 0,
-            "description": "乱数列のオフセット。シード値から生成される乱数列を先頭から何フレーム分ずらして使うかを表す。",
+            "description": "初期ノイズを生成する乱数列のオフセット。",
             "maximum": 2147483647.0,
             "minimum": -2147483648.0,
             "title": "Offset",
@@ -1096,6 +1104,18 @@
           "sing": {
             "description": "歌唱音声合成",
             "title": "Sing",
+            "type": "boolean"
+          },
+          "sing_phoneme_seed": {
+            "default": false,
+            "description": "歌唱の音素ごとの乱数シード",
+            "title": "Sing Phoneme Seed",
+            "type": "boolean"
+          },
+          "sing_tension": {
+            "default": false,
+            "description": "歌唱のフレームごとのテンション",
+            "title": "Sing Tension",
             "type": "boolean"
           },
           "streaming_synthesis": {

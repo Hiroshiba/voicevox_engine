@@ -2,7 +2,7 @@
 
 import logging
 from collections import Counter
-from random import sample
+from random import randint, sample
 from typing import Any, Final, Literal
 
 import numpy as np
@@ -34,8 +34,10 @@ class SongInvalidInputError(Exception):
 
 def _frame_query_to_sf_decoder_feature(
     query: FrameAudioQuery,
-) -> tuple[NDArray[np.int64], NDArray[np.float32], NDArray[np.float32]]:
-    """歌声合成用のクエリからフレームごとの音素・音高・音量を得る"""
+) -> tuple[
+    NDArray[np.int64], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]
+]:
+    """歌声合成用のクエリからフレームごとの音素・音高・音量・テンションを得る"""
     # 各データを分解・numpy配列に変換する
     phonemes = []
     phoneme_lengths = []
@@ -54,12 +56,13 @@ def _frame_query_to_sf_decoder_feature(
     frame_phonemes = np.repeat(phonemes_array, phoneme_lengths_array)
     f0s = np.array(query.f0, dtype=np.float32)
     volumes = np.array(query.volume, dtype=np.float32)
+    tension = np.array(query.tension, dtype=np.float32)
     if f0s.size < frame_phonemes.size or volumes.size < frame_phonemes.size:
         msg = "音素のフレーム数に対して音高または音量の値が不足しています。"
         # TODO: これいる変更なのか考える
         raise SongInvalidInputError(msg)
 
-    return frame_phonemes, f0s, volumes
+    return frame_phonemes, f0s, volumes, tension
 
 
 def _notes_to_keys_and_phonemes(
@@ -224,33 +227,6 @@ def _warn_duplicate_seeds(phonemes: list[FramePhoneme]) -> None:
         )
 
 
-def _generate_initial_noise(phonemes: list[FramePhoneme]) -> NDArray[np.float32]:
-    """音素ごとのシード設定からフレームごとの初期ノイズを生成する。"""
-    noise = np.empty(
-        sum(phoneme.frame_length for phoneme in phonemes), dtype=np.float32
-    )
-    start = 0
-    for phoneme in phonemes:
-        seeding = phoneme.seeding
-        if seeding is None:
-            generator = np.random.default_rng()
-        else:
-            bit_generator = np.random.PCG64(seeding.seed % (2**32))
-            # NOTE: 正規乱数の生成時に基礎乱数の消費数が変わるため、音素の分割前後でノイズ列が一致するとは限らない。
-            # TODO: ↑のコメントはエンジン皮が気にすること？
-            bit_generator.advance(seeding.offset // 2)
-            generator = np.random.Generator(bit_generator)
-            if (
-                seeding.offset % 2 != 0
-            ):  # TODO: この辺の偶数奇数気にするコードの理由を追う
-                generator.standard_normal(dtype=np.float32)
-
-        end = start + phoneme.frame_length
-        generator.standard_normal(dtype=np.float32, out=noise[start:end])
-        start = end
-    return noise
-
-
 class SongEngine:
     """音声合成器（core）の管理/実行/プロキシと音声合成フロー"""
 
@@ -258,15 +234,34 @@ class SongEngine:
         super().__init__()
         self._core = CoreAdapter(core)
 
-    @property
-    def default_sampling_rate(self) -> int:
-        """合成される音声波形のデフォルトサンプリングレートを取得する。"""
-        return self._core.default_sampling_rate
+    def default_sampling_rate(self, style_id: StyleId) -> int:
+        """指定したスタイルの歌唱波形のデフォルトサンプリングレートを取得する。"""
+        return self._core.sing_sampling_rate(style_id)
 
     @property
     def supported_devices(self) -> DeviceSupport | None:
         """合成時に各デバイスが利用可能か否かの一覧を取得する。"""
         return self._core.supported_devices
+
+    def _generate_initial_noise(
+        self, phonemes: list[FramePhoneme]
+    ) -> NDArray[np.float32]:
+        """音素ごとのシード設定からフレームごとの初期ノイズを生成する。"""
+        noise = np.empty(
+            sum(phoneme.frame_length for phoneme in phonemes), dtype=np.float32
+        )
+        start = 0
+        for phoneme in phonemes:
+            seeding = phoneme.seeding
+            if seeding is None:
+                seeding = Seeding(seed=randint(-(2**31), 2**31 - 1))
+
+            end = start + phoneme.frame_length
+            noise[start:end] = self._core.core.generate_initial_noise(
+                phoneme.frame_length, seeding.seed, seeding.offset
+            )
+            start = end
+        return noise
 
     def create_phoneme_and_f0_and_volume(
         self,
@@ -322,7 +317,9 @@ class SongEngine:
                 strict=True,
             )
         ]
-        initial_noise = _generate_initial_noise(phoneme_data_list) if uses_v2 else None
+        initial_noise = (
+            self._generate_initial_noise(phoneme_data_list) if uses_v2 else None
+        )
 
         # コアを用いて音高を生成する
         f0s = self._core.safe_predict_sing_f0_forward(
@@ -332,7 +329,7 @@ class SongEngine:
         # コアを用いて音量を生成する
         # FIXME: 変数名のsいらない？
         volumes = self._core.safe_predict_sing_volume_forward(
-            frame_phonemes, frame_keys, f0s, initial_noise, style_id
+            frame_phonemes, frame_keys, f0s, np.zeros_like(f0s), initial_noise, style_id
         )
 
         # mypyの型チェックを通すために明示的に型を付ける
@@ -382,7 +379,7 @@ class SongEngine:
         frame_keys = np.repeat(phoneme_keys_array, phoneme_lengths)
         _warn_duplicate_seeds(phonemes)
         initial_noise = (
-            _generate_initial_noise(phonemes)
+            self._generate_initial_noise(phonemes)
             if self._core.uses_sing_v2(style_id)
             else None
         )
@@ -402,9 +399,10 @@ class SongEngine:
         score: Score,
         phonemes: list[FramePhoneme],
         f0s: list[float],
+        tension: list[float],
         style_id: StyleId,
     ) -> list[float]:
-        """歌声合成用の音素・音高・スタイルIDに基づいて音量を生成する"""
+        """歌声合成用の音素・音高・テンション・スタイルIDに基づいて音量を生成する"""
         notes = score.notes
 
         (
@@ -444,14 +442,19 @@ class SongEngine:
             raise SongInvalidInputError(msg)
         _warn_duplicate_seeds(phonemes)
         initial_noise = (
-            _generate_initial_noise(phonemes)
+            self._generate_initial_noise(phonemes)
             if self._core.uses_sing_v2(style_id)
             else None
         )
 
         # コアを用いて音量を生成する
         volumes = self._core.safe_predict_sing_volume_forward(
-            frame_phonemes, frame_keys, f0_array, initial_noise, style_id
+            frame_phonemes,
+            frame_keys,
+            f0_array,
+            np.array(tension, dtype=np.float32),
+            initial_noise,
+            style_id,
         )
 
         # mypyの型チェックを通すために明示的に型を付ける
@@ -465,9 +468,9 @@ class SongEngine:
         style_id: StyleId,
     ) -> NDArray[np.float32]:
         """歌声合成用のクエリ・スタイルIDに基づいて音声波形を生成する"""
-        phoneme, f0, volume = _frame_query_to_sf_decoder_feature(query)
+        phoneme, f0, volume, tension = _frame_query_to_sf_decoder_feature(query)
         raw_wave, sr_raw_wave = self._core.safe_sf_decode_forward(
-            phoneme, f0, volume, style_id
+            phoneme, f0, volume, tension, style_id
         )
         wave = raw_wave_to_output_wave(query, raw_wave, sr_raw_wave)
         return wave

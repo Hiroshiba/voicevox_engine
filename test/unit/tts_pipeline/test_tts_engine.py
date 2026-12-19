@@ -324,7 +324,7 @@ def test_mocked_create_volume_from_phoneme_and_f0_output(
     )
     # Outputs
     result = song_engine.create_volume_from_phoneme_and_f0(
-        doremi_srore, phonemes, f0s, StyleId(7)
+        doremi_srore, phonemes, f0s, [0.0] * len(f0s), StyleId(7)
     )
     # Tests
     assert snapshot_json == round_floats(result, round_value=2)
@@ -360,7 +360,7 @@ def test_mocked_frame_synthesize_wave_output(
 def _mock_core_with_song_v2() -> MockCoreWrapper:
     core = MockCoreWrapper()
     characters = json.loads(core.metas())
-    characters[1]["styles"].append({"name": "style4", "id": 6001, "type": "sing"})
+    characters[1]["styles"].append({"name": "style4", "id": 6000, "type": "sing"})
     core.metas = MagicMock(return_value=json.dumps(characters))  # type: ignore[method-assign]
     return core
 
@@ -372,7 +372,7 @@ def test_mocked_song_v2_assigns_unique_random_seeds(
         "voicevox_engine.tts_pipeline.song_engine.sample", Random(0).sample
     )
     song_engine = SongEngine(_mock_core_with_song_v2())
-    style_id = StyleId(6001)
+    style_id = StyleId(6000)
     score = Score(
         notes=[
             *(Note(key=None, frame_length=3, lyric="") for _ in range(6)),
@@ -393,51 +393,56 @@ def test_mocked_song_v2_assigns_unique_random_seeds(
 
 def test_mocked_song_v2_reuses_seeding() -> None:
     song_engine = SongEngine(_mock_core_with_song_v2())
-    style_id = StyleId(6001)
+    style_id = StyleId(6000)
     score = _gen_doremi_score()
     phonemes, f0, volume = song_engine.create_phoneme_and_f0_and_volume(score, style_id)
+    tension = [0.0] * len(f0)
 
     assert f0 == song_engine.create_f0_from_phoneme(score, phonemes, style_id)
     assert volume == song_engine.create_volume_from_phoneme_and_f0(
-        score, phonemes, f0, style_id
+        score, phonemes, f0, tension, style_id
     )
 
-    phonemes[0].seeding = Seeding(seed=-(2**31), offset=-(2**31))
+    phoneme = next(phoneme for phoneme in phonemes if phoneme.frame_length > 0)
+    phoneme.seeding = Seeding(seed=-(2**31), offset=-(2**31))
     edited_f0 = song_engine.create_f0_from_phoneme(score, phonemes, style_id)
     edited_volume = song_engine.create_volume_from_phoneme_and_f0(
-        score, phonemes, f0, style_id
+        score, phonemes, f0, tension, style_id
     )
     assert edited_f0 == song_engine.create_f0_from_phoneme(score, phonemes, style_id)
     assert edited_volume == song_engine.create_volume_from_phoneme_and_f0(
-        score, phonemes, f0, style_id
+        score, phonemes, f0, tension, style_id
     )
 
-    phonemes[0].seeding = Seeding(seed=-(2**31), offset=2**31 - 1)
+    phoneme.seeding = Seeding(seed=-(2**31), offset=2**31 - 1)
     assert edited_f0 != song_engine.create_f0_from_phoneme(score, phonemes, style_id)
     assert edited_volume != song_engine.create_volume_from_phoneme_and_f0(
-        score, phonemes, f0, style_id
+        score, phonemes, f0, tension, style_id
     )
 
 
 def test_mocked_song_v2_generates_new_noise_for_unseeded_phonemes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    generator = np.random.default_rng(0)
-    monkeypatch.setattr(np.random, "default_rng", MagicMock(return_value=generator))
+    monkeypatch.setattr(
+        "voicevox_engine.tts_pipeline.song_engine.randint", Random(0).randint
+    )
     song_engine = SongEngine(_mock_core_with_song_v2())
-    style_id = StyleId(6001)
+    style_id = StyleId(6000)
     score = _gen_doremi_score()
     phonemes, f0, volume = song_engine.create_phoneme_and_f0_and_volume(score, style_id)
-    phonemes[0].seeding = None
-    unseeded_length = phonemes[0].frame_length
+    tension = [0.0] * len(f0)
+    phoneme = next(phoneme for phoneme in phonemes if phoneme.frame_length > 0)
+    phoneme.seeding = None
+    unseeded_length = phoneme.frame_length
 
     f0_first = song_engine.create_f0_from_phoneme(score, phonemes, style_id)
     f0_second = song_engine.create_f0_from_phoneme(score, phonemes, style_id)
     volume_first = song_engine.create_volume_from_phoneme_and_f0(
-        score, phonemes, f0, style_id
+        score, phonemes, f0, tension, style_id
     )
     volume_second = song_engine.create_volume_from_phoneme_and_f0(
-        score, phonemes, f0, style_id
+        score, phonemes, f0, tension, style_id
     )
 
     assert f0_first[:unseeded_length] != f0_second[:unseeded_length]
@@ -458,9 +463,10 @@ def test_mocked_song_v2_warns_about_duplicate_seeds(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     song_engine = SongEngine(_mock_core_with_song_v2())
-    style_id = StyleId(6001)
+    style_id = StyleId(6000)
     score = _gen_doremi_score()
     phonemes, f0, _ = song_engine.create_phoneme_and_f0_and_volume(score, style_id)
+    tension = [0.0] * len(f0)
     phonemes[0].seeding = Seeding(seed=123, offset=-1000)
     phonemes[1].seeding = Seeding(seed=123, offset=0)
     phonemes[2].seeding = Seeding(seed=123, offset=1000)
@@ -470,7 +476,9 @@ def test_mocked_song_v2_warns_about_duplicate_seeds(
 
     assert len(song_engine.create_f0_from_phoneme(score, phonemes, style_id)) == len(f0)
     assert len(
-        song_engine.create_volume_from_phoneme_and_f0(score, phonemes, f0, style_id)
+        song_engine.create_volume_from_phoneme_and_f0(
+            score, phonemes, f0, tension, style_id
+        )
     ) == len(f0)
 
     warning = "同じ楽譜内で指定されたシード値が重複しています。シード値は [123] です。"
@@ -483,7 +491,7 @@ def test_mocked_song_v2_restores_f0_in_hz() -> None:
     log_f0_difference = np.full(6, np.log(2.0), dtype=np.float32)
     core.predict_sing_f0_forward_v2 = MagicMock(return_value=log_f0_difference)  # type: ignore[method-assign]
     song_engine = SongEngine(core)
-    style_id = StyleId(6001)
+    style_id = StyleId(6000)
     score = Score(
         notes=[
             Note(key=None, frame_length=1, lyric=""),
@@ -506,7 +514,7 @@ def test_mocked_song_v2_restores_f0_in_hz() -> None:
 def test_mocked_frame_synthesize_wave_v2_without_resampling() -> None:
     core = _mock_core_with_song_v2()
     song_engine = SongEngine(core)
-    style_id = StyleId(6001)
+    style_id = StyleId(6000)
     phonemes, f0, volume = song_engine.create_phoneme_and_f0_and_volume(
         _gen_doremi_score(), style_id
     )
@@ -514,18 +522,33 @@ def test_mocked_frame_synthesize_wave_v2_without_resampling() -> None:
         f0=f0,
         volume=volume,
         phonemes=phonemes,
+        tension=[0.5] * len(f0),
         volumeScale=1.0,
-        outputSamplingRate=48000,
+        outputSamplingRate=song_engine.default_sampling_rate(style_id),
         outputStereo=False,
     )
     raw_wave = np.linspace(-1, 1, len(f0) * 512, dtype=np.float32)
     decode = MagicMock(return_value=raw_wave)
-    core.sf_decode_forward = decode  # type: ignore[method-assign]
+    core.sf_decode_forward_v2 = decode  # type: ignore[method-assign]
 
     wave = song_engine.frame_synthesize_wave(query, style_id)
 
-    assert decode.call_args.kwargs["use_v2"] is True
+    assert query.outputSamplingRate == 48000
+    np.testing.assert_array_equal(decode.call_args.kwargs["tension"], [query.tension])
     np.testing.assert_array_equal(wave, raw_wave)
+
+
+def test_mocked_song_v2_applies_tension_to_volume() -> None:
+    song_engine = SongEngine(_mock_core_with_song_v2())
+    style_id = StyleId(6000)
+    score = _gen_doremi_score()
+    phonemes, f0, volume = song_engine.create_phoneme_and_f0_and_volume(score, style_id)
+
+    edited_volume = song_engine.create_volume_from_phoneme_and_f0(
+        score, phonemes, f0, [0.5] * len(f0), style_id
+    )
+
+    assert edited_volume != volume
 
 
 def _koreha_arimasuka_base_expected() -> list[AccentPhrase]:

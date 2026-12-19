@@ -41,6 +41,8 @@ class SupportedFeaturesJson:
     return_resource_url: FeatureSupportJson
     apply_katakana_english: FeatureSupportJson
     streaming_synthesis: FeatureSupportJson
+    sing_phoneme_seed: FeatureSupportJson | None = None
+    sing_tension: FeatureSupportJson | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,12 @@ class SupportedFeatures(BaseModel):
         description="2種類のスタイルでモーフィングした音声を合成"
     )
     sing: bool | SkipJsonSchema[None] = Field(default=None, description="歌唱音声合成")
+    sing_phoneme_seed: bool = Field(
+        default=False, description="歌唱の音素ごとの乱数シード"
+    )
+    sing_tension: bool = Field(
+        default=False, description="歌唱のフレームごとのテンション"
+    )
     manage_library: bool | SkipJsonSchema[None] = Field(
         default=None, description="音声ライブラリのインストール・アンインストール"
     )
@@ -177,5 +185,6 @@ def load_manifest(manifest_path: Path) -> EngineManifest:
         supported_features={
             key: item["value"]
             for key, item in asdict(manifest.supported_features).items()
+            if item is not None
         },
     )
