@@ -1,0 +1,68 @@
+name: Compare license downloads
+
+on:
+  push:
+    branches:
+      - experiment/license-token-20261225
+
+permissions:
+  contents: read
+
+concurrency: license-token-20261225
+
+jobs:
+  compare:
+    if: github.repository == 'Hiroshiba/voicevox_engine'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+        order: ["raw api api-auth", "api-auth raw api", "api api-auth raw"]
+
+    steps:
+      - name: <Setup> Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: <Setup> Prepare Python Runtime / Python Dependencies
+        uses: ./.github/actions/prepare_python
+        with:
+          dependency-group: dev
+
+      - name: <Test> Compare license downloads
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ORDER: ${{ matrix.order }}
+          UV_VENV_CLEAR: "1"
+        run: |
+          set -u
+          : "${GITHUB_TOKEN:?GITHUB_TOKEN が指定されていません}"
+          failed=0
+          for mode in $ORDER; do
+            echo "::group::$mode"
+            if (
+              if [[ "$mode" != api-auth ]]; then
+                unset GITHUB_TOKEN
+              fi
+              export LICENSE_SOURCE="${mode%-auth}"
+              export OUTPUT_LICENSE_JSON_PATH="$mode.json"
+              bash tools/create_venv_and_generate_licenses.bash
+            ); then
+              echo "成功 $mode"
+              sha256sum "$mode.json"
+            else
+              echo "::error::ライセンス一覧の生成に失敗しました $mode"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          if [[ "$failed" == 0 ]]; then
+            cmp raw.json api.json
+            cmp api.json api-auth.json
+          fi
+          exit "$failed"

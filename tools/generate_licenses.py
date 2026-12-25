@@ -9,8 +9,10 @@ VOICEVOX ENGINE の実行に必要なライブラリのライセンス一覧を�
 import argparse
 import importlib.metadata
 import json
+import os
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,12 +20,51 @@ from typing import Literal, assert_never
 
 from pydantic import TypeAdapter
 
+_USE_GITHUB_API = os.environ.get("LICENSE_SOURCE") == "api"
+
+
+def _github_request(text_url: str) -> urllib.request.Request:
+    """ライセンスの取得先をGitHub Contents APIに切り替える。"""
+    source = text_url.removeprefix("https://raw.githubusercontent.com/")
+    owner, repo, ref, path = source.replace("/refs/tags/", "/").split("/", 3)
+    if (owner, repo) == ("microsoft", "onnxruntime"):
+        ref = "v1.23.2"
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{owner}/{repo}/contents/{path}?ref={ref}",
+        headers={"Accept": "application/vnd.github.raw+json"},
+    )
+    token = os.environ.get("GITHUB_TOKEN")
+    if token is not None:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
 
 def _get_license_text(text_url: str) -> str:
     """URL が指すテキストを取得する。"""
-    with urllib.request.urlopen(text_url) as res:
-        # NOTE: `urlopen` 返り値の型が貧弱なため型チェックを無視する
-        return res.read().decode()  # type: ignore
+    request = (
+        _github_request(text_url)
+        if _USE_GITHUB_API and text_url.startswith("https://raw.githubusercontent.com/")
+        else urllib.request.Request(text_url)
+    )
+    try:
+        with urllib.request.urlopen(request) as res:
+            print(
+                f"HTTP {res.status} {request.full_url} "
+                f"limit={res.headers.get('X-RateLimit-Limit')} "
+                f"remaining={res.headers.get('X-RateLimit-Remaining')}",
+                file=sys.stderr,
+            )
+            # NOTE: `urlopen` 返り値の型が貧弱なため型チェックを無視する
+            return res.read().decode()  # type: ignore
+    except urllib.error.HTTPError as error:
+        print(
+            f"HTTP {error.code} {request.full_url} "
+            f"limit={error.headers.get('X-RateLimit-Limit')} "
+            f"remaining={error.headers.get('X-RateLimit-Remaining')} "
+            f"retry-after={error.headers.get('Retry-After')}",
+            file=sys.stderr,
+        )
+        raise
 
 
 @dataclass
@@ -210,8 +251,12 @@ def _add_licenses_manually(licenses: list[_License]) -> None:
             package_name="PyTorch",
             package_version="1.9.0",
             license_name="BSD-style license",
-            license_text="tools/licenses/pytorch/LICENSE",
-            license_text_type="local_address",
+            license_text=(
+                "https://raw.githubusercontent.com/pytorch/pytorch/v1.9.0/LICENSE"
+                if _USE_GITHUB_API
+                else "tools/licenses/pytorch/LICENSE"
+            ),
+            license_text_type="remote_address" if _USE_GITHUB_API else "local_address",
         ),
         _License(
             package_name="ONNX Runtime",
