@@ -1,153 +1,125 @@
-# latestタグをリリースする
-# NOTE: 指定したバージョンのDockerイメージをプルして、latest タグを付けて再プッシュする
-
-name: Release latest engine container
+name: Docker Hub の通常版イメージを復旧する
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "バージョン情報（A.BB.C / A.BB.C-preview.D）"
+        description: "復旧作業の識別子"
         required: true
       push_dockerhub:
-        description: "Docker Hubにプッシュする"
+        description: "Docker Hub の対象タグを復旧する"
         type: boolean
         default: false
 
-defaults:
-  run:
-    shell: bash
+permissions: {}
+
+concurrency: restore-dockerhub-1764
 
 jobs:
-  config: # 全 jobs で利用する定数の定義. `env` が利用できないコンテキストでも利用できる.
+  restore:
+    if: >-
+      github.repository == 'Hiroshiba/voicevox_engine' &&
+      github.ref == 'refs/heads/maintenance/restore-dockerhub-1764' &&
+      github.actor == 'Hiroshiba' &&
+      inputs.version == 'restore-1764' &&
+      inputs.push_dockerhub
     runs-on: ubuntu-latest
-    outputs:
-      ghcr_repository: ${{ steps.vars.outputs.ghcr_repository }}
-      dockerhub_repository: ${{ steps.vars.outputs.dockerhub_repository }}
+    timeout-minutes: 25
     steps:
-      - name: <Setup> Declare variables
-        id: vars
-        run: |
-          : # GitHub Container RegistryのDockerイメージリポジトリ
-          echo "ghcr_repository=ghcr.io/${{ github.repository }}" | tr "[:upper:]" "[:lower:]" >> "$GITHUB_OUTPUT"
-
-          : # Docker HubのDockerイメージリポジトリ
-          echo "dockerhub_repository=${{ vars.DOCKERHUB_USERNAME }}/voicevox_engine" >> "$GITHUB_OUTPUT"
-
-  build-docker-latest:
-    needs: [config]
-    runs-on: ubuntu-latest
-    permissions:
-      packages: write
-
-    strategy:
-      matrix:
-        # TODO: 1つのランナーで実行したい
-        # 各変数の説明
-        # prefixes: Docker tagのプレフィックス。カンマ区切り。空文字列の場合、バージョンのみがタグ名になる
-        include:
-          # Ubuntu 22.04
-          - prefixes: "cpu-ubuntu22.04"
-          # Ubuntu 22.04 / AMD64
-          - prefixes: "cpu-amd64-ubuntu22.04"
-          # Ubuntu 22.04 / ARM64
-          - prefixes: "cpu-arm64-ubuntu22.04"
-          # Ubuntu 22.04 / AMD64 / NVIDIA
-          - prefixes: "nvidia-ubuntu22.04,nvidia-amd64-ubuntu22.04"
-          # Ubuntu 24.04
-          - prefixes: ",cpu,cpu-ubuntu24.04"
-          # Ubuntu 24.04 / AMD64
-          - prefixes: "cpu-amd64,cpu-amd64-ubuntu24.04"
-          # Ubuntu 24.04 / ARM64
-          - prefixes: "cpu-arm64,cpu-arm64-ubuntu24.04"
-          # Ubuntu 24.04 / AMD64 / NVIDIA
-          - prefixes: "nvidia,nvidia-amd64,nvidia-ubuntu24.04,nvidia-amd64-ubuntu24.04"
-
-    steps:
-      - name: <Setup> Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: <Setup> Prepare Python
-        uses: ./.github/actions/prepare_python
-
-      - name: <Setup> Set up Docker Buildx
-        id: buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: <Setup> Login to GitHub Container Registry
+      - name: Docker Hub にログインする
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: <Setup> Login to Docker Hub
-        if: inputs.push_dockerhub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: <Build> Get first prefix
-        id: get-first-prefix
+      - name: 変更前後のダイジェストを確認しながら対象の48タグを復旧する
+        shell: bash
         run: |
-          # 最初のprefixを取得する
-          # NOTE: matrix.prefixes はすべて同じイメージの別名なので、最初のprefixだけをpull対象とする
-          FIRST_PREFIX=$(echo "${{ matrix.prefixes }}" | cut -d ',' -f 1)
+          cat > changes.tsv <<'TAGS'
+          cpu-arm64-ubuntu22.04-0.24.0-dev	sha256:349af02c7cae66c69e27f7c1f2799018c04bf0bbf4e089ae3a9cf6baf15286a6	sha256:0b77b50eba6b640e76d5d0b1570bb6b463f3068a4c167b6ca38143ebadf38a2d
+          0.24.0-dev	sha256:8321d30c88e5bdd9b3711bc6f796579ee1f626d6a97fa2a53a23e4518a87999c	sha256:b7e8483d925b9204860db6bdbedcba1c784fd0083839e07da5a8a3acc630a77d
+          0.25.0-dev	sha256:ee130e08f8252cba6a4051e214c05853921c4ce2c0b29d8f2f9cf75a08f16ecf	sha256:10ca10f14810c95e0565a9b11e08e7fa20a924a71eb3cc701dbd26b795a74205
+          cpu-0.24.0-dev	sha256:8321d30c88e5bdd9b3711bc6f796579ee1f626d6a97fa2a53a23e4518a87999c	sha256:b7e8483d925b9204860db6bdbedcba1c784fd0083839e07da5a8a3acc630a77d
+          cpu-0.25.0-dev	sha256:ee130e08f8252cba6a4051e214c05853921c4ce2c0b29d8f2f9cf75a08f16ecf	sha256:10ca10f14810c95e0565a9b11e08e7fa20a924a71eb3cc701dbd26b795a74205
+          cpu-amd64-0.24.0-dev	sha256:5088127eb16d015fc8bd4840cea5bc1d42002b336b9be28b790f445d37ac8124	sha256:37ce0be0e57b67b573ef58baa58021539bec39eda82a51263e786ba2197bc495
+          cpu-amd64-0.25.0-dev	sha256:09bbdf57b7df0f85026958cdf93953389f34efc4bc3c58402013247bf64f71aa	sha256:faa079df084c26594fb7062b78121fdd0baae5ee398562579a55822ddd764d73
+          cpu-amd64-ubuntu22.04-0.24.0-dev	sha256:0ed52b48eacd78bd550d4e850fa82d4e4290c59507b0d03e285ea4b26a724dc0	sha256:0e4e1519ad931236c25438d3da9627258ee2ae8df4ab0344083d1ed548f057ea
+          cpu-amd64-ubuntu22.04-0.25.0-dev	sha256:ee8691287b39dee00e28e86a711b0134f1d3f4ec823f93cf03fdc0fb32861bf6	sha256:6b55cdc834ac3562777c96fecad0699ae0549c647cd1f2cc5fd794d4932b76d3
+          cpu-amd64-ubuntu24.04-0.24.0-dev	sha256:5088127eb16d015fc8bd4840cea5bc1d42002b336b9be28b790f445d37ac8124	sha256:37ce0be0e57b67b573ef58baa58021539bec39eda82a51263e786ba2197bc495
+          cpu-amd64-ubuntu24.04-0.25.0-dev	sha256:09bbdf57b7df0f85026958cdf93953389f34efc4bc3c58402013247bf64f71aa	sha256:faa079df084c26594fb7062b78121fdd0baae5ee398562579a55822ddd764d73
+          cpu-arm64-0.24.0-dev	sha256:15eb97f69cc259dcf08a92fa149691bd9b4ad39d4c4e134599949a74dfdaaea2	sha256:d8ffebf78d6152f6ae8959c0aeb97548a4a7a7fb96613861592b1fbf12207085
+          cpu-arm64-0.25.0-dev	sha256:7914fafa73651ef80e41ac869627d450d68d4c862b47a8920bd258f982cac148	sha256:303de157c25272f1d8ec6479fb80883dfde8839fb4135d66a2a1350093c4e483
+          cpu-arm64-ubuntu22.04-0.25.0-dev	sha256:c0254a382ea00a9b08bf86aa4cfe230fa049bb9c073a1e695304c263fbb2b05f	sha256:d4fb2e3297bb9d42ff1496fdee87e9534a12990bd660ce771db5a2757b13fec2
+          cpu-arm64-ubuntu24.04-0.24.0-dev	sha256:15eb97f69cc259dcf08a92fa149691bd9b4ad39d4c4e134599949a74dfdaaea2	sha256:d8ffebf78d6152f6ae8959c0aeb97548a4a7a7fb96613861592b1fbf12207085
+          cpu-arm64-ubuntu24.04-0.25.0-dev	sha256:7914fafa73651ef80e41ac869627d450d68d4c862b47a8920bd258f982cac148	sha256:303de157c25272f1d8ec6479fb80883dfde8839fb4135d66a2a1350093c4e483
+          cpu-ubuntu22.04-0.24.0-dev	sha256:1862b37964743903ee3889c7b00a708ae227352fb9a7a8a8fdf5f6dce68fa450	sha256:12da81ec5943005ea177fb0a8f084317219bd5b3a9de3688dbd37654d2aa0f08
+          cpu-ubuntu22.04-0.25.0-dev	sha256:8b0d421ecefdf792e71c674ab9d4e6cb5e267f48f666e8fd317e655b60fe760c	sha256:86089c9a1cb985b0a77b775d01a44b5b46a5c9e8e9b1c71a480a17d8dba5f47c
+          cpu-ubuntu24.04-0.24.0-dev	sha256:8321d30c88e5bdd9b3711bc6f796579ee1f626d6a97fa2a53a23e4518a87999c	sha256:b7e8483d925b9204860db6bdbedcba1c784fd0083839e07da5a8a3acc630a77d
+          cpu-ubuntu24.04-0.25.0-dev	sha256:ee130e08f8252cba6a4051e214c05853921c4ce2c0b29d8f2f9cf75a08f16ecf	sha256:10ca10f14810c95e0565a9b11e08e7fa20a924a71eb3cc701dbd26b795a74205
+          nvidia-0.24.0-dev	sha256:1fcb5017ef77d84556e380482e6e8045326620d915dc9378e5e65e95c50fa54a	sha256:672aa954487f6638887c3c6f2d4c9a12cdeba40f4ea270b903a7d9b3cce192ea
+          nvidia-0.25.0-dev	sha256:ffe485121937b77ad1817cfe8b555b099398cf113b2622c2f583822d6e0362e8	sha256:036a1bbd4d4601032c5c35a1a1e54f4df708481ed6b23693f175b245e33aa791
+          nvidia-amd64-0.24.0-dev	sha256:1fcb5017ef77d84556e380482e6e8045326620d915dc9378e5e65e95c50fa54a	sha256:672aa954487f6638887c3c6f2d4c9a12cdeba40f4ea270b903a7d9b3cce192ea
+          nvidia-amd64-0.25.0-dev	sha256:ffe485121937b77ad1817cfe8b555b099398cf113b2622c2f583822d6e0362e8	sha256:036a1bbd4d4601032c5c35a1a1e54f4df708481ed6b23693f175b245e33aa791
+          nvidia-amd64-ubuntu22.04-0.24.0-dev	sha256:b9ad87e1243cfd555336e33ceed423e6f10bafb64eff76cf4086dc1b3f917f86	sha256:dcf5ba3f4254f4b9db97dfc7724e3ac9afbe0d6792fa49a9364eeae04be8f96e
+          nvidia-amd64-ubuntu22.04-0.25.0-dev	sha256:7212c74ad757f4653683e92bb324ddf55e5bded78db30dc5e5e22108eb2efca1	sha256:71904284c2d200d5b744d8d928afd646362ca81c8b833c06aa8e8d14227c15ba
+          nvidia-amd64-ubuntu24.04-0.24.0-dev	sha256:1fcb5017ef77d84556e380482e6e8045326620d915dc9378e5e65e95c50fa54a	sha256:672aa954487f6638887c3c6f2d4c9a12cdeba40f4ea270b903a7d9b3cce192ea
+          nvidia-amd64-ubuntu24.04-0.25.0-dev	sha256:ffe485121937b77ad1817cfe8b555b099398cf113b2622c2f583822d6e0362e8	sha256:036a1bbd4d4601032c5c35a1a1e54f4df708481ed6b23693f175b245e33aa791
+          nvidia-ubuntu22.04-0.24.0-dev	sha256:b9ad87e1243cfd555336e33ceed423e6f10bafb64eff76cf4086dc1b3f917f86	sha256:dcf5ba3f4254f4b9db97dfc7724e3ac9afbe0d6792fa49a9364eeae04be8f96e
+          nvidia-ubuntu22.04-0.25.0-dev	sha256:7212c74ad757f4653683e92bb324ddf55e5bded78db30dc5e5e22108eb2efca1	sha256:71904284c2d200d5b744d8d928afd646362ca81c8b833c06aa8e8d14227c15ba
+          nvidia-ubuntu24.04-0.24.0-dev	sha256:1fcb5017ef77d84556e380482e6e8045326620d915dc9378e5e65e95c50fa54a	sha256:672aa954487f6638887c3c6f2d4c9a12cdeba40f4ea270b903a7d9b3cce192ea
+          nvidia-ubuntu24.04-0.25.0-dev	sha256:ffe485121937b77ad1817cfe8b555b099398cf113b2622c2f583822d6e0362e8	sha256:036a1bbd4d4601032c5c35a1a1e54f4df708481ed6b23693f175b245e33aa791
+          0.24.0	sha256:2baaa66f7e838a8d93308f113c066e14b366621e5d8c222cf477ee3d2bd9ccce	sha256:4c21f0f08369d3d7637fc39e88a09bd24b26ba87e40e87a3c03a51e3ee60bde3
+          cpu-0.24.0	sha256:2baaa66f7e838a8d93308f113c066e14b366621e5d8c222cf477ee3d2bd9ccce	sha256:4c21f0f08369d3d7637fc39e88a09bd24b26ba87e40e87a3c03a51e3ee60bde3
+          cpu-amd64-0.24.0	sha256:a4e7181f3f8d2ba76321e394d8c596d5a1b237d449cc1dadca0435489acea8b3	sha256:6928675ed857fd51caef8022bc47b6398e138fc3f00e288e61837517fb20a70b
+          cpu-amd64-ubuntu22.04-0.24.0	sha256:a2c79bf2c23d7a533a03b88cba224036a7bf46dc7c1e153b68f23cd6aaa69575	sha256:17a99adadced516203fc313937645094c67cb882d3685835918c6f3a45368805
+          cpu-amd64-ubuntu24.04-0.24.0	sha256:a4e7181f3f8d2ba76321e394d8c596d5a1b237d449cc1dadca0435489acea8b3	sha256:6928675ed857fd51caef8022bc47b6398e138fc3f00e288e61837517fb20a70b
+          cpu-arm64-0.24.0	sha256:a777f761f89307799a06d8da01bce6a8cbfdf0389e70ded5063366607aaa0370	sha256:a34d04173eae1ff635a1b1a5532f799754eb9bef21ab14efa1f034ed18245698
+          cpu-arm64-ubuntu22.04-0.24.0	sha256:f020a14204fed3e304ad47e3774b06f2e52126bbbc4b65347e82dcd4f07a1405	sha256:9584d053327fe4eaab3a2d1d020f7f82a991a9b6689729d933d7c7719932f735
+          cpu-arm64-ubuntu24.04-0.24.0	sha256:a777f761f89307799a06d8da01bce6a8cbfdf0389e70ded5063366607aaa0370	sha256:a34d04173eae1ff635a1b1a5532f799754eb9bef21ab14efa1f034ed18245698
+          cpu-ubuntu22.04-0.24.0	sha256:0a10dc039d7b236604f3148e003da4ec0aee63f3dd42f721ead360a4e2602647	sha256:2861cc1e8f004e0e871fd003f4a472f297922a020549b7e4bd6ed5d4b7258e94
+          cpu-ubuntu24.04-0.24.0	sha256:2baaa66f7e838a8d93308f113c066e14b366621e5d8c222cf477ee3d2bd9ccce	sha256:4c21f0f08369d3d7637fc39e88a09bd24b26ba87e40e87a3c03a51e3ee60bde3
+          nvidia-0.24.0	sha256:82f0b5f75a3078111054bce66451586af1fa28c59ada6d08bbd3777dc841653e	sha256:6c92b21c4160bd3ac4ae15687fdf6da2512901b1f4d6b7fc7133882d48e653f2
+          nvidia-amd64-0.24.0	sha256:82f0b5f75a3078111054bce66451586af1fa28c59ada6d08bbd3777dc841653e	sha256:6c92b21c4160bd3ac4ae15687fdf6da2512901b1f4d6b7fc7133882d48e653f2
+          nvidia-amd64-ubuntu22.04-0.24.0	sha256:efd2b628c34e566b10370de954a1afa96669d1a326982e259315cfcc5956bcfa	sha256:8e283bae8db1dd6c6716966c82c1068a96db37558969671c403bd6918633f2c0
+          nvidia-amd64-ubuntu24.04-0.24.0	sha256:82f0b5f75a3078111054bce66451586af1fa28c59ada6d08bbd3777dc841653e	sha256:6c92b21c4160bd3ac4ae15687fdf6da2512901b1f4d6b7fc7133882d48e653f2
+          nvidia-ubuntu22.04-0.24.0	sha256:efd2b628c34e566b10370de954a1afa96669d1a326982e259315cfcc5956bcfa	sha256:8e283bae8db1dd6c6716966c82c1068a96db37558969671c403bd6918633f2c0
+          nvidia-ubuntu24.04-0.24.0	sha256:82f0b5f75a3078111054bce66451586af1fa28c59ada6d08bbd3777dc841653e	sha256:6c92b21c4160bd3ac4ae15687fdf6da2512901b1f4d6b7fc7133882d48e653f2
+          TAGS
+          set -euo pipefail
+          repo=voicevox/voicevox_engine
 
-          echo "first_prefix=${FIRST_PREFIX}" >> "${GITHUB_OUTPUT}"
+          read_digest() {
+              local reference=$1 attempt
+              for attempt in 1 2 3; do
+                  if docker buildx imagetools inspect --raw "$reference" </dev/null > manifest.json; then
+                      sha256sum manifest.json | awk '{print "sha256:" $1}'
+                      return
+                  fi
+                  if [[ $attempt -lt 3 ]]; then sleep 3; fi
+              done
+              return 1
+          }
 
-      - name: <Build> Generate source Docker image name
-        id: generate-source-docker-image-name
-        run: |
-          # Dockerイメージ名を outputs.tag に1つだけ格納する
-          {
-            echo "tag<<EOF"
-
-            # ghcr.io
-            # NOTE: Docker Hubのレートリミット回避のためGitHub Container Registryを使う
-            uv run tools/generate_docker_image_names.py \
-              --repository "${{ needs.config.outputs.ghcr_repository }}" \
-              --version "${{ inputs.version }}" \
-              --prefix "${{ steps.get-first-prefix.outputs.first_prefix }}"
-
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: <Build> Generate target Docker image names
-        id: generate-target-docker-image-names
-        run: |
-          # Dockerイメージ名を outputs.tags に改行区切りで格納する
-          {
-            echo "tags<<EOF"
-
-            # ghcr.io
-            uv run tools/generate_docker_image_names.py \
-              --repository "${{ needs.config.outputs.ghcr_repository }}" \
-              --version "latest" \
-              --prefix "${{ matrix.prefixes }}"
-
-            # Docker Hub
-            # NOTE: workflow_dispatch以外では、 `{{ inputs.push_dockerhub }} == "null"` であるため、 `if [[ false ]]` となる
-            if [[ "${{ inputs.push_dockerhub }}" == "true" ]]; then
-              uv run tools/generate_docker_image_names.py \
-                --repository "${{ needs.config.outputs.dockerhub_repository }}" \
-                --version "latest" \
-                --prefix "${{ matrix.prefixes }}"
-            fi
-
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: <Build/Deploy> Build and push target Docker images
-        run: |
-          # --tag 引数のリストを生成する
-          TAG_ARGS=()
-          while IFS= read -r TAG; do
-            TAG_ARGS+=(--tag "$TAG")
-          done <<< "${{ steps.generate-target-docker-image-names.outputs.tags }}"
-
-          # Dockerイメージの別名を作成してpushする
-          # NOTE: 複製元のタグに含まれる各プラットフォームのイメージが宛先にコピーされる
-          docker buildx imagetools create \
-            "${TAG_ARGS[@]}" \
-            "${{ steps.generate-source-docker-image-name.outputs.tag }}"
+          echo 'ed38fda48a6f0e93640d056b8ca1cc89986b72995b4db17f8e8eb444947c2406  changes.tsv' | sha256sum -c -
+          while read -r tag before after; do
+              current=$(read_digest "$repo:$tag")
+              if [[ "$current" == "$after" ]]; then
+                  echo "復旧済み $tag $after"
+                  continue
+              fi
+              if [[ "$current" != "$before" ]]; then
+                  echo "想定外のダイジェストです。$tag $current" >&2
+                  exit 1
+              fi
+              source=$(read_digest "$repo@$after")
+              if [[ "$source" != "$after" ]]; then
+                  echo "復旧元のダイジェストが一致しません。$tag $source" >&2
+                  exit 1
+              fi
+              docker buildx imagetools create --tag "$repo:$tag" "$repo@$after" </dev/null
+              updated=$(read_digest "$repo:$tag")
+              if [[ "$updated" != "$after" ]]; then
+                  echo "復旧後のダイジェストが一致しません。$tag $updated" >&2
+                  exit 1
+              fi
+              echo "復旧完了 $tag $after"
+          done < changes.tsv
